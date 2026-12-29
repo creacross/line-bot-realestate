@@ -285,9 +285,12 @@ function createGbp({ app, sheets, spreadsheetId, adminUserIds, pushMessage, repl
   }
 
   // ── LINE の Postback（承認ボタン） ──
+  // ヒアリングのボタン（「4%以上」など、% をそのまま含む値）もここを通るため、読み取れない値はそのまま返す
+  const safeDecode = s => { try { return decodeURIComponent(s); } catch (e) { return s; } };
+
   function parseData(data) {
     const o = {};
-    (data || '').split('&').forEach(p => { const [k, v] = p.split('='); if (k) o[k] = decodeURIComponent(v || ''); });
+    (data || '').split('&').forEach(p => { const [k, v] = p.split('='); if (k) o[k] = safeDecode(v || ''); });
     return o;
   }
 

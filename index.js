@@ -799,12 +799,17 @@ async function notifyStaff(record) {
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // ユーティリティ
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// 「4%以上」のように、エンコードされていない % を含む値はそのまま返す
+function safeDecode(s) {
+  try { return decodeURIComponent(s); } catch (e) { return s; }
+}
+
 function parsePostbackData(dataStr) {
   const result = {};
   (dataStr || '').split('&').forEach(pair => {
     const [key, value] = pair.split('=');
     if (key && value) {
-      result[decodeURIComponent(key)] = decodeURIComponent(value);
+      result[safeDecode(key)] = safeDecode(value);
     }
   });
   return result;
