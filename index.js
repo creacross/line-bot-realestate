@@ -319,7 +319,7 @@ app.post('/webhook', async (req, res) => {
         }
 
         // ④ 手動モード中：何を送られても一切返信しない（「相談したい」も含む）
-        //    ただし合言葉（売却・購入・相続・返済）は、見落とさないようスタッフにだけ知らせる
+        //    ただし合言葉（売却・購入・相続・返済・マイベスト）は、見落とさないようスタッフにだけ知らせる
         if (isManualMode(userId)) {
           if (KEYWORD_LABELS[normalize(text)]) {
             await notifyInquiry(userId, text, KEYWORD_LABELS[normalize(text)], { by: 'manual' });
@@ -518,10 +518,19 @@ async function answerSellQuestion(event, userId, state, step, answer) {
 //   売却：売却の質問へ（isSellInquiry でも拾える） / 購入：購入の質問へ
 //   相続：きっかけを「相続」として、売却と同じ質問へ（売るかどうか未定の方を含む）
 //   返済：事情をBotでは尋ねず、お名前だけ伺って担当者へ引き継ぐ
+//   マイベスト：相談の内容が分からないため、受付の返信をして目的を選んでもらう
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-const KEYWORD_LABELS = { '売却': '売却', '購入': '購入', '相続': '相続', '返済': 'ご返済' };
+const KEYWORD_LABELS = { '売却': '売却', '購入': '購入', '相続': '相続', '返済': 'ご返済', 'マイベスト': 'マイベストプロから' };
 
 async function startKeywordHearing(event, userId, keyword) {
+  if (keyword === 'マイベスト') {
+    setUserState(userId, { ...defaultState(), step: 'SELECT_PURPOSE' });
+    await replyMessage(event.replyToken, [
+      { type: 'text', text: 'マイベストプロをご覧いただき、ありがとうございます。\nご相談を受け付けました。\n\n担当の者へおつなぎするため、ご相談の内容に近いものをお選びください。\nまだ決まっていないことがあっても大丈夫です。' },
+      purposeButtons()
+    ]);
+    return;
+  }
   const flows = {
     '購入': {
       step: 'ASK_AREA', answers: { purpose: '売買' },
@@ -793,7 +802,7 @@ async function handleMessage(event) {
       break;
 
     default:
-      // 合言葉（売却・購入・相続・返済）だけが届いたとき
+      // 合言葉（売却・購入・相続・返済・マイベスト）だけが届いたとき
       if (KEYWORD_LABELS[normalize(text)]) {
         await startKeywordHearing(event, userId, normalize(text));
         await notifyInquiry(userId, text, KEYWORD_LABELS[normalize(text)]);
