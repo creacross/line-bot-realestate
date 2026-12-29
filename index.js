@@ -309,6 +309,9 @@ app.post('/webhook', async (req, res) => {
           if (handled) continue;
         }
 
+        // ②-2 「★まずはご相談★」（番号メニュー）と、メニューの番号
+        if (await handleMenu(event, userId, text)) continue;
+
         // ③ 応答メッセージ（キーワード応答）用のキーワードはBotが反応しない
         if (IGNORE_KEYWORDS.includes(normalize(text))) {
           console.log(`[除外キーワード] ${userId}: ${text}`);
@@ -319,7 +322,7 @@ app.post('/webhook', async (req, res) => {
         //    ただし合言葉（売却・購入・相続・返済）は、見落とさないようスタッフにだけ知らせる
         if (isManualMode(userId)) {
           if (KEYWORD_LABELS[normalize(text)]) {
-            await notifyInquiry(userId, text, KEYWORD_LABELS[normalize(text)], { manual: true });
+            await notifyInquiry(userId, text, KEYWORD_LABELS[normalize(text)], { by: 'manual' });
           }
           console.log(`[手動モード] ${userId} のメッセージをスキップ: ${text}`);
           continue;
@@ -536,6 +539,90 @@ async function startKeywordHearing(event, userId, keyword) {
   const flow = flows[keyword];
   if (!flow) return startSellHearing(event, userId, keyword);
   setUserState(userId, { ...defaultState(), step: flow.step, answers: flow.answers });
+  await replyMessage(event.replyToken, [{ type: 'text', text: flow.text }]);
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// 番号メニュー（リッチメニュー「★まずはご相談★」のあとに送られる 1〜8）
+//
+//  昼（KEEPALIVE_HOURS の時間帯。既定 8〜20時）: Botが受けて質問へ進む
+//  夜（それ以外）: Botは休止していることがあるため、LINE公式の応答メッセージに任せ、
+//                  Botが起きていればスタッフにだけ知らせる
+//
+//  【切り替え方】IGNORE_KEYWORDS に番号が入っている間は、Botは反応しない（応答メッセージが返信する）。
+//   応答メッセージを夜だけの設定にしたうえで、IGNORE_KEYWORDS から番号を外すと、Botが受けるようになる。
+//   4・5 には応答メッセージがないため、時間帯を問わずBotが受ける。
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+const MENU_TRIGGER = '★まずはご相談★';
+const MENU = {
+  '1': { name: '賃貸物件探し' },
+  '2': { name: '物件購入' },
+  '3': { name: '物件売却' },
+  '4': { name: '収益物件購入', always: true },
+  '5': { name: '収益物件売却', always: true },
+  '6': { name: '相続に関する相談' },
+  '7': { name: 'リフォーム相談' },
+  '8': { name: 'その他の相談' }
+};
+
+// 「3」「3物件売却」「物件売却」のどれでも番号を返す
+function menuNumber(t) {
+  return Object.keys(MENU).find(n => t === n || t === MENU[n].name || t === n + MENU[n].name);
+}
+
+// 処理したら true を返す
+async function handleMenu(event, userId, text) {
+  const t = normalize(text);
+  const state = getUserState(userId);
+
+  // メニューの表示は応答メッセージが行う。続く番号を受けられるよう、印だけ付ける
+  if (t === normalize(MENU_TRIGGER)) {
+    const base = state.mode === 'manual' ? state : defaultState();
+    setUserState(userId, { ...base, menuOpen: true });
+    return true;
+  }
+
+  const n = menuNumber(t);
+  if (!n) {
+    if (state.menuOpen) setUserState(userId, { ...state, menuOpen: false });
+    return false;
+  }
+  if (IGNORE_KEYWORDS.includes(t)) return false; // 切り替え前：応答メッセージに任せる
+
+  const item = MENU[n];
+  const label = `「${n} ${item.name}」`;
+  const waiting = state.mode === 'bot' && ['NONE', 'SELECT_PURPOSE'].includes(state.step);
+  if (!state.menuOpen && !waiting) {
+    // 数字だけの返事は、質問や担当者との会話への回答かもしれないので、メニューとして扱わない
+    if (t === n || state.mode === 'bot') return false;
+    await notifyInquiry(userId, text, label, { by: 'manual' });
+    return true;
+  }
+  if (!item.always && !withinKeepaliveWindow()) {
+    await notifyInquiry(userId, text, label, { by: 'autoResponse' });
+    return true;
+  }
+
+  await startMenuHearing(event, userId, n);
+  await notifyInquiry(userId, text, label);
+  console.log(`[番号メニュー] ${userId}: ${n}`);
+  return true;
+}
+
+async function startMenuHearing(event, userId, n) {
+  if (n === '2') return startKeywordHearing(event, userId, '購入');
+  if (n === '3') return startKeywordHearing(event, userId, '売却');
+  if (n === '6') return startKeywordHearing(event, userId, '相続');
+  const areaQuestion = '\n\nご希望のエリアを教えてください。\n（例：大阪市西区、吹田市、豊中市 など）';
+  const flows = {
+    '1': { step: 'ASK_AREA', purpose: '賃貸', text: `お部屋探しのご相談ですね。ありがとうございます。${areaQuestion}` },
+    '4': { step: 'ASK_AREA', purpose: '投資', text: `収益物件のご購入のご相談ですね。ありがとうございます。${areaQuestion}` },
+    '5': { step: 'ASK_SELL_AREA', purpose: '収益物件の売却', text: `収益物件のご売却のご相談ですね。ありがとうございます。\n売るかどうかをお決めになる前でも大丈夫です。\n\n${SELL_AREA_QUESTION}` },
+    '7': { step: 'FREE_TEXT_OTHER', purpose: 'リフォーム', text: 'リフォームのご相談ですね。ありがとうございます。\n\n物件の場所と、気になっているところを教えてください。' },
+    '8': { step: 'FREE_TEXT_OTHER', purpose: 'その他', text: 'ご連絡ありがとうございます。\n\nご相談内容を、分かる範囲でご自由にお書きください。' }
+  };
+  const flow = flows[n];
+  setUserState(userId, { ...defaultState(), step: flow.step, answers: { purpose: flow.purpose } });
   await replyMessage(event.replyToken, [{ type: 'text', text: flow.text }]);
 }
 
@@ -970,14 +1057,16 @@ async function notifyStaff(record) {
 }
 
 // 自由文や合言葉でご相談が届いた時点の速報（ヒアリングが途中で終わっても気づけるように）
-async function notifyInquiry(userId, text, label, { manual = false } = {}) {
+async function notifyInquiry(userId, text, label, { by = 'bot' } = {}) {
   if (ADMIN_USER_IDS.length === 0) {
     console.warn('ADMIN_USER_IDS 未設定のためスタッフ通知をスキップ');
     return;
   }
-  const guide = manual
-    ? '手動対応中のお客さまのため、Botは返信していません。担当者からのご返信をお願いします。'
-    : 'Botが受付の返信をし、続けて簡単な質問をしています。直接対応される場合は「#対応開始」で切り替えてください。';
+  const guide = {
+    bot: 'Botが受付の返信をし、続けて簡単な質問をしています。直接対応される場合は「#対応開始」で切り替えてください。',
+    manual: '手動対応中のお客さまのため、Botは返信していません。担当者からのご返信をお願いします。',
+    autoResponse: '夜間のため、LINE公式の応答メッセージが返信する時間帯です。Botは質問をしていません。担当者からのご返信をお願いします。'
+  }[by];
   const messages = [
     { type: 'text', text: `🔔 ${label}のご相談メッセージが届きました\n\n「${text.slice(0, 1000)}」\n\n${guide}` },
     { type: 'text', text: `お客さまID（#対応開始 などのコマンド用）\n${userId}` }
