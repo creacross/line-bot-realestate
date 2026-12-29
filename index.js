@@ -11,6 +11,7 @@
 //     （旧仕様では送信したスタッフ自身のモードが切り替わっていた）
 //  4. 応答メッセージ（キーワード応答）用のキーワードにはBotが反応しない
 //  5. ヒアリング外のメッセージにはBotは返信せず、手動対応へ引き継ぐ
+//     （売却のご相談と読み取れる文章だけは、受付の返信とスタッフ通知をする）
 //  6. Webhook の署名検証を追加（なりすまし防止）
 //  7. ヒアリング完了時に ADMIN_USER_IDS のスタッフへ新着通知（プッシュ）を送信
 //
@@ -402,22 +403,114 @@ async function handleStaffCommand(event, senderId, text) {
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // 目的選択ボタン
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// ボタン型テンプレートは4択までのため、5択を並べられる Flex Message を使う
 function purposeButtons() {
+  const choices = [
+    { label: '🔑 売却・査定の相談', data: 'purpose=売却' },
+    { label: '🏡 購入を検討したい', data: 'purpose=売買' },
+    { label: '📈 投資物件を探したい', data: 'purpose=投資' },
+    { label: '🏠 賃貸で探したい', data: 'purpose=賃貸' },
+    { label: '📋 その他のご相談', data: 'purpose=その他' }
+  ];
   return {
-    type: 'template',
+    type: 'flex',
     altText: 'ご相談の目的を選んでください',
-    template: {
-      type: 'buttons',
-      title: 'ご相談の目的',
-      text: '当てはまるものをお選びください',
-      actions: [
-        { type: 'postback', label: '🏠 賃貸で探したい', data: 'purpose=賃貸' },
-        { type: 'postback', label: '🏡 購入を検討したい', data: 'purpose=売買' },
-        { type: 'postback', label: '📈 投資物件を探したい', data: 'purpose=投資' },
-        { type: 'postback', label: '📋 その他のご相談', data: 'purpose=その他' }
-      ]
+    contents: {
+      type: 'bubble',
+      body: {
+        type: 'box',
+        layout: 'vertical',
+        spacing: 'sm',
+        contents: [
+          { type: 'text', text: 'ご相談の目的', weight: 'bold', size: 'lg' },
+          { type: 'text', text: '当てはまるものをお選びください', size: 'sm', color: '#666666', wrap: true },
+          ...choices.map(c => ({
+            type: 'button',
+            style: 'secondary',
+            height: 'sm',
+            action: { type: 'postback', label: c.label, data: c.data }
+          }))
+        ]
+      }
     }
   };
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// 売却・査定のヒアリング
+//   市区町村 → 種類 → きっかけ → 時期 → お名前
+//   種類ときっかけは、シートの列を増やさず「自由入力」列にまとめて記録する
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+const SELL_QUESTIONS = {
+  ASK_SELL_TYPE: {
+    key: 'sellType', param: 'sell_type', next: 'ASK_SELL_REASON',
+    title: '物件の種類', text: '近いものをお選びください',
+    choices: ['マンション', '戸建て', '土地', '一棟・その他']
+  },
+  ASK_SELL_REASON: {
+    key: 'sellReason', param: 'sell_reason', next: 'ASK_SELL_TIMING',
+    title: 'ご相談のきっかけ', text: '差し支えない範囲で、近いものをお選びください',
+    choices: ['住み替え', '相続', '資金のご事情', 'まだ迷っている']
+  },
+  ASK_SELL_TIMING: {
+    key: 'timing', param: 'sell_timing', next: 'ASK_NAME',
+    title: 'ご検討の時期', text: 'いつごろをお考えですか？',
+    choices: ['すぐにでも', '半年以内', '1年以上先', '話を聞きたいだけ']
+  }
+};
+
+// 「家を売りたい」など、売却のご相談と読み取れる文章か（「売却物件を探している」は購入側なので除く）
+function isSellInquiry(text) {
+  const t = normalize(text);
+  if (/売却(中の?)?物件.{0,4}(探|見たい|紹介)/.test(t)) return false;
+  return /売りたい|売ろう|売る(か|べき|こと|予定|なら|場合)|売れ(る|ます)|売却|査定|手放したい|買い?取(って|り)/.test(t);
+}
+
+function sellQuestionMessage(step) {
+  const q = SELL_QUESTIONS[step];
+  return {
+    type: 'template',
+    altText: `${q.title}を選んでください`,
+    template: {
+      type: 'buttons', title: q.title, text: q.text,
+      actions: q.choices.map(c => ({ type: 'postback', label: c, data: `${q.param}=${c}` }))
+    }
+  };
+}
+
+const SELL_AREA_QUESTION =
+  '物件は、どちらの市区町村にありますか？\n（例：大阪市西区。番地は不要です）';
+
+async function startSellHearing(event, userId, firstMessage) {
+  const state = { ...defaultState(), step: 'ASK_SELL_AREA', answers: { purpose: '売却' } };
+  if (firstMessage) state.answers.firstMessage = firstMessage.slice(0, 1000);
+  setUserState(userId, state);
+  const text = firstMessage
+    ? `メッセージをありがとうございます。\n売却のご相談として承りました。担当者が内容を確認いたします。\n\nよろしければ、いくつかお聞かせください。${SELL_AREA_QUESTION}\n\n別のご用件でしたら「相談したい」とお送りください。`
+    : `売却のご相談ですね。ありがとうございます。\n売るかどうかをお決めになる前でも大丈夫です。\n\n${SELL_AREA_QUESTION}`;
+  await replyMessage(event.replyToken, [{ type: 'text', text }]);
+}
+
+// 売却の質問への回答（ボタンでも、文章での入力でも受け付ける）を記録し、次へ進む
+async function answerSellQuestion(event, userId, state, step, answer) {
+  const q = SELL_QUESTIONS[step];
+  state.answers.purpose = '売却';
+  state.answers[q.key] = answer;
+  state.step = q.next;
+  setUserState(userId, state);
+  await replyMessage(event.replyToken, [
+    SELL_QUESTIONS[q.next]
+      ? sellQuestionMessage(q.next)
+      : { type: 'text', text: 'ありがとうございます。\n最後に、お名前をお聞かせいただけますか？\n（名字だけでも大丈夫です）' }
+  ]);
+}
+
+function sellSummary(a) {
+  return [
+    a.sellType && `種類：${a.sellType}`,
+    a.sellReason && `きっかけ：${a.sellReason}`,
+    a.firstMessage && `最初のメッセージ：${a.firstMessage}`
+  ].filter(Boolean).join('\n');
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -445,6 +538,11 @@ async function handlePostback(event) {
   const params = parsePostbackData(event.postback.data);
 
   if (params.purpose) {
+    if (params.purpose === '売却') {
+      await startSellHearing(event, userId);
+      return;
+    }
+
     state.answers.purpose = params.purpose;
 
     if (params.purpose === 'その他') {
@@ -465,6 +563,13 @@ async function handlePostback(event) {
       }
     ]);
     return;
+  }
+
+  for (const [step, q] of Object.entries(SELL_QUESTIONS)) {
+    if (params[q.param]) {
+      await answerSellQuestion(event, userId, state, step, params[q.param]);
+      return;
+    }
   }
 
   const budget = params.budget_rent || params.budget_buy || params.budget_invest;
@@ -536,6 +641,19 @@ async function handleMessage(event) {
       await askBudget(event, state.answers.purpose);
       break;
 
+    case 'ASK_SELL_AREA':
+      state.answers.area = text;
+      state.step = 'ASK_SELL_TYPE';
+      setUserState(userId, state);
+      await replyMessage(event.replyToken, [sellQuestionMessage('ASK_SELL_TYPE')]);
+      break;
+
+    case 'ASK_SELL_TYPE':
+    case 'ASK_SELL_REASON':
+    case 'ASK_SELL_TIMING':
+      await answerSellQuestion(event, userId, state, state.step, text);
+      break;
+
     case 'FREE_TEXT_OTHER':
       state.answers.freeText = text;
       state.step = 'ASK_NAME';
@@ -554,6 +672,14 @@ async function handleMessage(event) {
       break;
 
     default:
+      // 売却のご相談と読み取れる文章には、受付の返信とスタッフ通知をしてヒアリングへ進む
+      // （LINE公式の応答メッセージと重なる言葉は、IGNORE_KEYWORDS に入れると対象外になる）
+      if (isSellInquiry(text)) {
+        await startSellHearing(event, userId, text);
+        await notifySellInquiry(userId, text);
+        console.log(`[売却相談] ${userId}（自由文から開始）`);
+        break;
+      }
       // ヒアリング外の自由メッセージ（リッチメニューの「★まずはご相談★」等を含む）
       // → Botは返信せず、黙って手動対応へ引き継ぐ
       //   （返信はLINE公式の応答メッセージ／スタッフに任せ、二重返信を防ぐ）
@@ -679,7 +805,7 @@ async function completeHearing(event, userId, state) {
     layout: a.layout || '',
     yield: a.yield || '',
     timing: a.timing || '',
-    freeText: a.freeText || '',
+    freeText: a.freeText || sellSummary(a),
     status: '未対応'
   };
 
@@ -705,7 +831,7 @@ async function completeHearing(event, userId, state) {
             (a.yield ? `希望利回り：${a.yield}\n` : '') +
             (a.layout ? `間取り：${a.layout}\n` : '') +
             (a.timing ? `検討時期：${a.timing}\n` : '') +
-            (a.freeText ? `ご相談内容：${a.freeText}` : '')
+            (record.freeText ? `ご相談内容：${record.freeText}` : '')
     }
   ]);
 
@@ -793,6 +919,19 @@ async function notifyStaff(record) {
     return;
   }
   const messages = buildStaffNotice(record);
+  await Promise.all(ADMIN_USER_IDS.map(id => pushMessage(id, messages)));
+}
+
+// 自由文で売却のご相談が届いた時点の速報（ヒアリングが途中で終わっても気づけるように）
+async function notifySellInquiry(userId, text) {
+  if (ADMIN_USER_IDS.length === 0) {
+    console.warn('ADMIN_USER_IDS 未設定のためスタッフ通知をスキップ');
+    return;
+  }
+  const messages = [
+    { type: 'text', text: `🔔 売却のご相談メッセージが届きました\n\n「${text.slice(0, 1000)}」\n\nBotが受付の返信をし、続けて物件の場所などを伺っています。直接対応される場合は「#対応開始」で切り替えてください。` },
+    { type: 'text', text: `お客さまID（#対応開始 などのコマンド用）\n${userId}` }
+  ];
   await Promise.all(ADMIN_USER_IDS.map(id => pushMessage(id, messages)));
 }
 
