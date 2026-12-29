@@ -316,7 +316,11 @@ app.post('/webhook', async (req, res) => {
         }
 
         // ④ 手動モード中：何を送られても一切返信しない（「相談したい」も含む）
+        //    ただし合言葉（売却・購入・相続・返済）は、見落とさないようスタッフにだけ知らせる
         if (isManualMode(userId)) {
+          if (KEYWORD_LABELS[normalize(text)]) {
+            await notifyInquiry(userId, text, KEYWORD_LABELS[normalize(text)], { manual: true });
+          }
           console.log(`[手動モード] ${userId} のメッセージをスキップ: ${text}`);
           continue;
         }
@@ -494,15 +498,45 @@ async function startSellHearing(event, userId, firstMessage) {
 // 売却の質問への回答（ボタンでも、文章での入力でも受け付ける）を記録し、次へ進む
 async function answerSellQuestion(event, userId, state, step, answer) {
   const q = SELL_QUESTIONS[step];
-  state.answers.purpose = '売却';
+  state.answers.purpose = state.answers.purpose || '売却';
   state.answers[q.key] = answer;
-  state.step = q.next;
+  // きっかけが分かっている場合（合言葉「相続」）は、その質問を省く
+  state.step = q.next === 'ASK_SELL_REASON' && state.answers.sellReason ? SELL_QUESTIONS[q.next].next : q.next;
   setUserState(userId, state);
   await replyMessage(event.replyToken, [
-    SELL_QUESTIONS[q.next]
-      ? sellQuestionMessage(q.next)
+    SELL_QUESTIONS[state.step]
+      ? sellQuestionMessage(state.step)
       : { type: 'text', text: 'ありがとうございます。\n最後に、お名前をお聞かせいただけますか？\n（名字だけでも大丈夫です）' }
   ]);
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// マイベストプロのページで案内している合言葉（この言葉だけが届いたときに反応する）
+//   売却：売却の質問へ（isSellInquiry でも拾える） / 購入：購入の質問へ
+//   相続：きっかけを「相続」として、売却と同じ質問へ（売るかどうか未定の方を含む）
+//   返済：事情をBotでは尋ねず、お名前だけ伺って担当者へ引き継ぐ
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+const KEYWORD_LABELS = { '売却': '売却', '購入': '購入', '相続': '相続', '返済': 'ご返済' };
+
+async function startKeywordHearing(event, userId, keyword) {
+  const flows = {
+    '購入': {
+      step: 'ASK_AREA', answers: { purpose: '売買' },
+      text: 'ご購入のご相談ですね。ありがとうございます。\n担当者が内容を確認いたします。\n\nご希望のエリアを教えてください。\n（例：大阪市西区、吹田市、豊中市 など）'
+    },
+    '相続': {
+      step: 'ASK_SELL_AREA', answers: { purpose: '相続', sellReason: '相続' },
+      text: `ご連絡ありがとうございます。\n相続された不動産のご相談として承りました。担当者が内容を確認いたします。\n\n売るかどうかや名義のことが、まだ決まっていなくても大丈夫です。\n${SELL_AREA_QUESTION}`
+    },
+    '返済': {
+      step: 'ASK_NAME', answers: { purpose: 'ご返済', firstMessage: keyword },
+      text: 'ご連絡ありがとうございます。\nご返済についてのご相談として承りました。詳しいご事情は、担当者が直接お伺いします。\n\nお名前をお聞かせいただけますか？\n（名字だけでも大丈夫です）'
+    }
+  };
+  const flow = flows[keyword];
+  if (!flow) return startSellHearing(event, userId, keyword);
+  setUserState(userId, { ...defaultState(), step: flow.step, answers: flow.answers });
+  await replyMessage(event.replyToken, [{ type: 'text', text: flow.text }]);
 }
 
 function sellSummary(a) {
@@ -672,11 +706,18 @@ async function handleMessage(event) {
       break;
 
     default:
+      // 合言葉（売却・購入・相続・返済）だけが届いたとき
+      if (KEYWORD_LABELS[normalize(text)]) {
+        await startKeywordHearing(event, userId, normalize(text));
+        await notifyInquiry(userId, text, KEYWORD_LABELS[normalize(text)]);
+        console.log(`[合言葉] ${userId}: ${text}`);
+        break;
+      }
       // 売却のご相談と読み取れる文章には、受付の返信とスタッフ通知をしてヒアリングへ進む
       // （LINE公式の応答メッセージと重なる言葉は、IGNORE_KEYWORDS に入れると対象外になる）
       if (isSellInquiry(text)) {
         await startSellHearing(event, userId, text);
-        await notifySellInquiry(userId, text);
+        await notifyInquiry(userId, text, '売却');
         console.log(`[売却相談] ${userId}（自由文から開始）`);
         break;
       }
@@ -922,14 +963,17 @@ async function notifyStaff(record) {
   await Promise.all(ADMIN_USER_IDS.map(id => pushMessage(id, messages)));
 }
 
-// 自由文で売却のご相談が届いた時点の速報（ヒアリングが途中で終わっても気づけるように）
-async function notifySellInquiry(userId, text) {
+// 自由文や合言葉でご相談が届いた時点の速報（ヒアリングが途中で終わっても気づけるように）
+async function notifyInquiry(userId, text, label, { manual = false } = {}) {
   if (ADMIN_USER_IDS.length === 0) {
     console.warn('ADMIN_USER_IDS 未設定のためスタッフ通知をスキップ');
     return;
   }
+  const guide = manual
+    ? '手動対応中のお客さまのため、Botは返信していません。担当者からのご返信をお願いします。'
+    : 'Botが受付の返信をし、続けて簡単な質問をしています。直接対応される場合は「#対応開始」で切り替えてください。';
   const messages = [
-    { type: 'text', text: `🔔 売却のご相談メッセージが届きました\n\n「${text.slice(0, 1000)}」\n\nBotが受付の返信をし、続けて物件の場所などを伺っています。直接対応される場合は「#対応開始」で切り替えてください。` },
+    { type: 'text', text: `🔔 ${label}のご相談メッセージが届きました\n\n「${text.slice(0, 1000)}」\n\n${guide}` },
     { type: 'text', text: `お客さまID（#対応開始 などのコマンド用）\n${userId}` }
   ];
   await Promise.all(ADMIN_USER_IDS.map(id => pushMessage(id, messages)));
