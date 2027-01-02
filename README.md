@@ -14,7 +14,7 @@ GitHub Actions（火・金・日9時）→ ボット → Claudeが要約 → LIN
 
 ### 毎回の運用
 1. スプレッドシート **「GBP投稿」タブ**（初回起動時に自動作成）に、記事を1行ずつ追加
-   - B：タイトル / C：元文章（マイベストプロの本文を貼り付け）/ D：参考URL（ボタンの遷移先。空ならトップページ）
+   - B：タイトル / C：元文章（マイベストプロの本文を貼り付け）/ D：参考URL（マイベストプロの記事URLか空欄なら、ボタンの遷移先は投稿の内容から自動で選ぶ。案内先は `gbp-link.js`。それ以外のURLを入れると、そのURLを優先する）
    - E（状態）は空欄のままでOK。自動で「承認待ち → 投稿済」に変わります
 2. 火・金・日の朝にLINEへ投稿案が届く → **承認して投稿 / 作り直す / スキップ**
 3. ネタが残り2本以下になるとLINEで通知されます
@@ -34,7 +34,7 @@ Google Cloud でプロジェクトを作り、「Business Profile API」の利�
 | `GBP_CLIENT_ID` / `GBP_CLIENT_SECRET` | Google の OAuth クライアント |
 | `GBP_REFRESH_TOKEN` | `node scripts/gbp-refresh-token.js` で取得 |
 | `GBP_ACCOUNT_ID` / `GBP_LOCATION_ID` | 投稿先の数字ID（API の accounts / locations 一覧で確認） |
-| `GBP_DEFAULT_URL` | 任意。既定は売却ページ（`https://creacross.jp/baikyaku/osaka-area-baikyaku/` に流入元の目印を付けたURL） |
+| `GBP_DEFAULT_URL` | 任意。内容から案内先を選べなかったときの遷移先。既定は売却ページ（`https://creacross.jp/baikyaku/osaka-area-baikyaku/` に流入元の目印を付けたURL） |
 | `GBP_CLAUDE_MODEL` | 任意。要約に使うモデル |
 
 `GBP_*` が未設定の間は、承認しても実際には投稿されません。
