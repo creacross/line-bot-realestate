@@ -15,7 +15,7 @@
 //   CRON_SECRET         : /cron/gbp-draft を呼ぶ側と共有する合言葉
 //   GBP_CLIENT_ID / GBP_CLIENT_SECRET / GBP_REFRESH_TOKEN : Google OAuth
 //   GBP_ACCOUNT_ID / GBP_LOCATION_ID : 投稿先（数字のID）
-//   GBP_DEFAULT_URL     : ボタンの遷移先（既定 https://creacross.jp/）
+//   GBP_DEFAULT_URL     : ボタンの遷移先（既定は売却ページ）
 //   GBP_AUTO_IMAGE      : off にすると、タイトル入りカード画像の自動作成をやめる
 //   PUBLIC_BASE_URL     : 任意（画像URLの土台。未設定なら Render の RENDER_EXTERNAL_URL）
 //   ※ GBP_* が未設定の間は「テスト動作」になり、Googleには投稿しません
@@ -81,7 +81,7 @@ const SYSTEM_PROMPT = `あなたは大阪市西区の不動産会社（株式会
 function createGbp({ app, sheets, spreadsheetId, adminUserIds, pushMessage, replyMessage }) {
   const env = process.env;
   const CRON_SECRET = env.CRON_SECRET || '';
-  const DEFAULT_URL = env.GBP_DEFAULT_URL || 'https://creacross.jp/';
+  const DEFAULT_URL = env.GBP_DEFAULT_URL || 'https://creacross.jp/baikyaku/osaka-area-baikyaku/?utm_source=google&utm_medium=organic&utm_campaign=gbp_post';
   const MODEL = env.GBP_CLAUDE_MODEL || 'claude-sonnet-5-5';
   const gbpConfigured = !!(env.GBP_CLIENT_ID && env.GBP_CLIENT_SECRET && env.GBP_REFRESH_TOKEN &&
                            env.GBP_ACCOUNT_ID && env.GBP_LOCATION_ID);

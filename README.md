@@ -34,7 +34,7 @@ Google Cloud でプロジェクトを作り、「Business Profile API」の利�
 | `GBP_CLIENT_ID` / `GBP_CLIENT_SECRET` | Google の OAuth クライアント |
 | `GBP_REFRESH_TOKEN` | `node scripts/gbp-refresh-token.js` で取得 |
 | `GBP_ACCOUNT_ID` / `GBP_LOCATION_ID` | 投稿先の数字ID（API の accounts / locations 一覧で確認） |
-| `GBP_DEFAULT_URL` | 任意。既定は `https://creacross.jp/` |
+| `GBP_DEFAULT_URL` | 任意。既定は売却ページ（`https://creacross.jp/baikyaku/osaka-area-baikyaku/` に流入元の目印を付けたURL） |
 | `GBP_CLAUDE_MODEL` | 任意。要約に使うモデル |
 
 `GBP_*` が未設定の間は、承認しても実際には投稿されません。
