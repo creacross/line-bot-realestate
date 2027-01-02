@@ -288,6 +288,10 @@ app.post('/webhook', async (req, res) => {
       const userId = event.source ? event.source.userId : null;
       if (!userId) continue;
 
+      // 自由文を受け付けてから時間がたった方は、担当者との会話中とみなして手動対応に切り替える
+      const receivedAt = getUserState(userId).receivedAt;
+      if (receivedAt && Date.now() - receivedAt > RECEIVED_TTL_MS) setManualMode(userId, { greeted: true });
+
       // ── テキストメッセージ ──
       if (event.type === 'message' && event.message.type === 'text') {
         const text = event.message.text.trim();
@@ -600,7 +604,9 @@ async function handleMenu(event, userId, text) {
 
   const item = MENU[n];
   const label = `「${n} ${item.name}」`;
-  const waiting = state.mode === 'bot' && ['NONE', 'SELECT_PURPOSE'].includes(state.step);
+  // 自由文を受け付けたあとの数字だけの返事は、担当者への回答かもしれないので番号とみなさない
+  const waiting = state.mode === 'bot' && ['NONE', 'SELECT_PURPOSE'].includes(state.step) &&
+    !(state.receivedAt && t === n);
   if (!state.menuOpen && !waiting) {
     // 数字だけの返事は、質問や担当者との会話への回答かもしれないので、メニューとして扱わない
     if (t === n || state.mode === 'bot') return false;
@@ -635,6 +641,30 @@ async function startMenuHearing(event, userId, n) {
   await replyMessage(event.replyToken, [{ type: 'text', text: flow.text }]);
 }
 
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// 合言葉・番号・売却のどれにも当てはまらない文章（「内見したい」「こんにちは」など）
+//   初回だけ：受付の返信 ＋ 目的の選択ボタン ＋ スタッフ通知
+//   2通目以降：担当者との会話に割り込まないよう返信しない。
+//              売却と読み取れる文章が初めて届いたときだけ、スタッフに知らせる
+//   RECEIVED_TTL_MS を過ぎると手動対応に切り替わる（それまでは選択ボタンと合言葉が使える）
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+const RECEIVED_TTL_MS = 24 * 60 * 60 * 1000;
+
+// お礼や返事だけの短い文章か（受付の返信をすると不自然なので、何もしない）
+function isShortReply(text) {
+  return /^((どうも)?ありがとう(ございます|ございました)?|了解(です|しました|いたしました)?|承知(しました|いたしました)|(分|わ)かりました|はい|いいえ|ok|(よろしく|宜しく)お願い(します|いたします|致します))[!。、.\s]*$/i
+    .test(normalize(text));
+}
+
+async function receiveFreeText(event, userId, text) {
+  setUserState(userId, { ...defaultState(), step: 'SELECT_PURPOSE', receivedAt: Date.now() });
+  await replyMessage(event.replyToken, [
+    { type: 'text', text: 'メッセージをありがとうございます。\n担当者が内容を確認し、このトークでご返信いたします。\n\n営業時間は10:00〜19:00（水曜定休）です。時間外にいただいた場合は、翌営業日のご返信となります。\nお急ぎの方は、お電話（06-6940-7782）をご利用ください。\n\nよろしければ、ご相談に近いものをお選びください。いくつか質問をお送りします。\n選ばずに、このままお待ちいただいても大丈夫です。' },
+    purposeButtons()
+  ]);
+  await notifyInquiry(userId, text, '', { by: 'received' });
+}
+
 function sellSummary(a) {
   return [
     a.sellType && `種類：${a.sellType}`,
@@ -662,10 +692,10 @@ async function handleFollow(event) {
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // Postback（ボタン選択）の処理
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-async function handlePostback(event) {
+async function handlePostback(event, typed) {
   const userId = event.source.userId;
   const state = getUserState(userId);
-  const params = parsePostbackData(event.postback.data);
+  const params = typed || parsePostbackData(event.postback.data); // typed：ボタンの代わりに文章で届いた回答
 
   if (params.purpose) {
     if (params.purpose === '売却') {
@@ -674,6 +704,7 @@ async function handlePostback(event) {
     }
 
     state.answers.purpose = params.purpose;
+    delete state.receivedAt; // 質問に進んだので、自由文の受付中の印を外す
 
     if (params.purpose === 'その他') {
       state.step = 'FREE_TEXT_OTHER';
@@ -784,6 +815,20 @@ async function handleMessage(event) {
       await answerSellQuestion(event, userId, state, state.step, text);
       break;
 
+    // ボタンで選ぶ質問に文章で答えた場合も、回答として受け付けて次へ進む
+    case 'ASK_BUDGET':
+      await handlePostback(event, { budget_buy: text });
+      break;
+    case 'ASK_YIELD':
+      await handlePostback(event, { yield: text });
+      break;
+    case 'ASK_LAYOUT':
+      await handlePostback(event, { layout: text });
+      break;
+    case 'ASK_TIMING':
+      await handlePostback(event, { timing: text });
+      break;
+
     case 'FREE_TEXT_OTHER':
       state.answers.freeText = text;
       state.step = 'ASK_NAME';
@@ -809,6 +854,20 @@ async function handleMessage(event) {
         console.log(`[合言葉] ${userId}: ${text}`);
         break;
       }
+      // お礼や返事だけなら、何もしない
+      if (isShortReply(text)) {
+        console.log(`[返事のみ] ${userId}: ${text}`);
+        break;
+      }
+      // 自由文を受付済みの方：返信は担当者に任せる
+      if (state.receivedAt) {
+        if (isSellInquiry(text) && !state.sellNotified) {
+          setUserState(userId, { ...state, sellNotified: true });
+          await notifyInquiry(userId, text, '売却', { by: 'waiting' });
+        }
+        console.log(`[受付済み] ${userId}（返信なし）: ${text}`);
+        break;
+      }
       // 売却のご相談と読み取れる文章には、受付の返信とスタッフ通知をしてヒアリングへ進む
       // （LINE公式の応答メッセージと重なる言葉は、IGNORE_KEYWORDS に入れると対象外になる）
       if (isSellInquiry(text)) {
@@ -817,11 +876,9 @@ async function handleMessage(event) {
         console.log(`[売却相談] ${userId}（自由文から開始）`);
         break;
       }
-      // ヒアリング外の自由メッセージ（リッチメニューの「★まずはご相談★」等を含む）
-      // → Botは返信せず、黙って手動対応へ引き継ぐ
-      //   （返信はLINE公式の応答メッセージ／スタッフに任せ、二重返信を防ぐ）
-      setManualMode(userId, { greeted: true });
-      console.log(`[自動切替] ${userId} → 手動対応（ヒアリング外メッセージ・返信なし）: ${text}`);
+      // それ以外の文章にも、受付の返信とスタッフ通知をする
+      await receiveFreeText(event, userId, text);
+      console.log(`[自由文の受付] ${userId}: ${text}`);
       break;
   }
 }
@@ -1074,10 +1131,12 @@ async function notifyInquiry(userId, text, label, { by = 'bot' } = {}) {
   const guide = {
     bot: 'Botが受付の返信をし、続けて簡単な質問をしています。直接対応される場合は「#対応開始」で切り替えてください。',
     manual: '手動対応中のお客さまのため、Botは返信していません。担当者からのご返信をお願いします。',
-    autoResponse: '夜間のため、LINE公式の応答メッセージが返信する時間帯です。Botは質問をしていません。担当者からのご返信をお願いします。'
+    autoResponse: '夜間のため、LINE公式の応答メッセージが返信する時間帯です。Botは質問をしていません。担当者からのご返信をお願いします。',
+    received: 'Botが受付の返信をし、ご相談の目的を選ぶボタンを送りました。LINEのチャットから、担当者のご返信をお願いします。\nこのお客さまの続きのメッセージは、原則ここには通知されません。',
+    waiting: '受付済みのお客さまのため、Botは返信していません。担当者からのご返信をお願いします。'
   }[by];
   const messages = [
-    { type: 'text', text: `🔔 ${label}のご相談メッセージが届きました\n\n「${text.slice(0, 1000)}」\n\n${guide}` },
+    { type: 'text', text: `🔔 ${label ? `${label}のご相談` : 'お客さまから'}メッセージが届きました\n\n「${text.slice(0, 1000)}」\n\n${guide}` },
     { type: 'text', text: `お客さまID（#対応開始 などのコマンド用）\n${userId}` }
   ];
   await Promise.all(ADMIN_USER_IDS.map(id => pushMessage(id, messages)));
