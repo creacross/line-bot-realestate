@@ -15,7 +15,7 @@
 //   CRON_SECRET         : /cron/gbp-draft を呼ぶ側と共有する合言葉
 //   GBP_CLIENT_ID / GBP_CLIENT_SECRET / GBP_REFRESH_TOKEN : Google OAuth
 //   GBP_ACCOUNT_ID / GBP_LOCATION_ID : 投稿先（数字のID）
-//   GBP_DEFAULT_URL     : ボタンの遷移先（既定は売却ページ）
+//   GBP_DEFAULT_URL     : 内容から案内先を選べなかったときのボタンの遷移先（既定は売却ページ）
 //   GBP_AUTO_IMAGE      : off にすると、タイトル入りカード画像の自動作成をやめる
 //   PUBLIC_BASE_URL     : 任意（画像URLの土台。未設定なら Render の RENDER_EXTERNAL_URL）
 //   ※ GBP_* が未設定の間は「テスト動作」になり、Googleには投稿しません
@@ -27,6 +27,7 @@
 const crypto = require('crypto');
 const { google } = require('googleapis');
 const { verifyImage, buildImageUrl, imageEnabled, renderCard, ALLOWED_WIDTHS } = require('./gbp-image');
+const { linkFor } = require('./gbp-link');
 
 const GBP_SHEET = 'GBP投稿';
 const HEADERS = [
@@ -66,7 +67,7 @@ const SYSTEM_PROMPT = `あなたは大阪市西区の不動産会社（株式会
 - 冒頭1〜2行で「誰の・どんな悩みに・何が分かるか」を伝える（検索結果では冒頭しか見えない）
 - 短い段落と改行で、スマホで読みやすく。見出し記号や装飾は使わない
 - 絵文字は使っても2個まで
-- 最後は「詳しくは下のボタンからご覧ください」など、ボタンへ誘導する一文で締める
+- 最後は「ご相談は下のボタンからお気軽にどうぞ」など、ボタンへ誘導する一文で締める（ボタンの先は元のコラムではなく、ご相談の案内ページ）
 - お客さま目線のやさしく丁寧な文体。専門用語には一言添える
 
 【守ること】
@@ -197,12 +198,13 @@ function createGbp({ app, sheets, spreadsheetId, adminUserIds, pushMessage, repl
     if (image && !image.custom) {
       messages.push({ type: 'image', originalContentUrl: image.url, previewImageUrl: image.preview });
     }
-    const notes = [];
+    const link = linkFor(row, text, DEFAULT_URL);
+    const notes = [`🔗 ボタンの案内先：${link.name}\n${link.url}\n変えたいときは、シートの「参考URL」列に案内したいページのURLを入れてから承認してください`];
     if (image && image.custom) notes.push(`🖼 添付する画像（シートの指定）\n${image.url}`);
     if (problems.length) notes.push(`⚠️ 自動チェックで気になる点があります。内容をよく確認してください\n・${problems.join('\n・')}`);
     if (!gbpConfigured) notes.push('ℹ️ Google接続が未設定のため、承認しても実際には投稿されません（テスト動作）');
     if (extra) notes.push(extra);
-    if (notes.length) messages.push({ type: 'text', text: notes.join('\n\n') });
+    messages.push({ type: 'text', text: notes.join('\n\n') });
     messages.push({
       type: 'template',
       altText: 'Google投稿案の承認をお願いします',
@@ -337,7 +339,7 @@ function createGbp({ app, sheets, spreadsheetId, adminUserIds, pushMessage, repl
           await reply('✅ 承認を受け付けました（テスト動作：Google接続が未設定のため、実際の投稿は行っていません）。');
           return true;
         }
-        const url = /^https:\/\//.test(row.url) ? row.url : DEFAULT_URL;
+        const { url } = linkFor(row, row.summary, DEFAULT_URL);
         const image = imageFor(row, row.summary);
         try {
           let post;
